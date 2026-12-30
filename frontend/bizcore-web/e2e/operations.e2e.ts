@@ -187,5 +187,43 @@ test('connected operations persist, enforce ownership and serialize money and st
     const toggle = await request.put(`${root}/users/${vendor.id}/toggle`, { headers }); expect(toggle.status()).toBe(200);
     expect((await request.get(`${root}/operations/orders`, { headers: { Authorization: `Bearer ${vendorAuth.accessToken}` } })).status()).toBe(403);
   });
+  await test.step('Record a split delivery, then retry and race the remaining units', async () => {
+    const split = await post('operations/orders', { supplierId: supplier.id, expectedDate: null, notes: 'Split delivery',
+      lines: [{ productId: product.id, quantity: 10, unitCost: 100 }] });
+    await put(`orders/${split.id}/status`, { status: 'Placed' });
+    const url = `${root}/operations/orders/${split.id}/receipts`;
+    const first = { productId: product.id, quantity: 4, expectedReceived: 0, requestId: randomUUID() };
+    const outsider = await register('delivery');
+    const foreign = await request.post(url, { headers: { Authorization: `Bearer ${outsider.accessToken}` }, data: first });
+    expect(foreign.status()).toBe(404);
+    const denied = await request.post(url, { headers: { Authorization: `Bearer ${employeeAuth.accessToken}` }, data: first });
+    expect(denied.status()).toBe(403);
+
+    await page.goto('/inventory/purchase-orders');
+    const card = page.getByRole('article', { name: split.number, exact: true });
+    await card.getByRole('button', { name: 'Record delivery' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Quantity delivered').fill('4');
+    await expect(dialog).toContainText('6 outstanding on this line');
+    const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith(`/orders/${split.id}/receipts`));
+    await dialog.getByRole('button', { name: 'Confirm delivery' }).click();
+    const payload = (await submitted).postDataJSON();
+    await expect(dialog).toBeHidden();
+    await expect(card).toContainText('4 / 10 received');
+    await expect(card.getByRole('button', { name: 'Cancel order' })).toHaveCount(0);
+    expect((await request.post(url, { headers, data: payload })).status()).toBe(200);
+    expect((await request.post(url, { headers, data: first })).status()).toBe(409);
+    expect((await get('expenses')).totalCount).toBe(2);
+    const final = { ...first, quantity: 6, expectedReceived: 4, requestId: randomUUID() };
+    const responses = await Promise.all([1, 2].map(() => request.post(url, {headers, data: final})));
+    expect(responses.map(r => r.status())).toEqual([200, 200]);
+    const matching = (await get('expenses')).items.filter((x: {orderId: string}) => x.orderId === split.id);
+    expect(matching).toHaveLength(1);
+    expect(matching[0].amount).toBe(1000);
+    await page.reload();
+    await expect(card).toContainText('10 / 10 received');
+    await expect(card.getByRole('button', { name: 'Record delivery' })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
   await employeeContext.close(); await vendorContext.close();
 });

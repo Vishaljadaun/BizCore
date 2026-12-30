@@ -90,7 +90,7 @@ Leave applications and decisions use per-employee PostgreSQL transaction locks s
 
 ### Purchasing, inventory and supplier expense
 
-Create a supplier and optionally link a Vendor account. Add products, draft a purchase order, and place it. The vendor can acknowledge the placed order. Receiving the order updates stock, records movements, and creates one unpaid supplier expense for a nonzero purchase total.
+Create a supplier and optionally link a Vendor account. Add products, draft a purchase order, and place it. The vendor can acknowledge the placed order. Receive everything at once or choose **Record delivery** for a single product. Each delivery updates stock and shows progress per line. Completing the last line creates one unpaid expense for a nonzero order total. See [split deliveries](docs/OPERATIONS.md#split-deliveries).
 
 ```mermaid
 flowchart TD
@@ -403,7 +403,7 @@ The current milestone is suitable for demonstrating end-to-end application engin
 | Attendance | UTC calendar days and a fixed 09:30 UTC lateness threshold; no payroll integration. | Company timezones, shifts, overnight attendance, correction approval and payroll rules. |
 | Leave | Whole Monday–Friday days; holidays count; requests start today or later in UTC and stay within one current/next calendar year. No carryover, proration, half-days, policy editing or approved-request cancellation. | Holiday calendars and configurable company policies. |
 | Projects | Tasks and personal time tracking; no automatic project billing or budgets. | Budgets, milestones and time-to-invoice workflows. |
-| Inventory | Whole stock units, one stock pool, full-order receipt only. | Partial delivery, returns and multiple warehouses. |
+| Inventory | Whole stock units, one stock pool, full and split receipts. | Supplier returns and multiple warehouses. |
 | Finance | INR, manually recorded payments and cash flow; no real payment processing, statutory invoicing, journals, refunds or credit notes. | Accounting integration, payment gateway and jurisdiction-specific tax workflows. |
 | Account recovery | Administrator-assisted reset; a sole locked-out administrator needs operator assistance. | Verified email recovery and MFA. |
 | Permissions and sessions | Simple roles, manager salary visibility and tokens in browser storage. | Granular permissions, hardened browser sessions and rate limiting. |

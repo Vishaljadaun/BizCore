@@ -70,7 +70,7 @@ public partial class OperationsService
         Require(input.RequestId != Guid.Empty && input.Delta != 0 && Math.Abs((long)input.Delta) <= 1_000_000, "Enter a non-zero stock change of at most 1,000,000 units and a request ID.");
         var reason = Text(input.Reason, 500);
         var previous = await db.StockMovements.FirstOrDefaultAsync(x => x.CompanyId == u.CompanyId && x.RequestId == input.RequestId, ct);
-        if (previous != null) { Conflict(previous.ProductId != id || previous.Delta != input.Delta || previous.Reason != reason, "This request ID was already used for a different stock change."); return previous; }
+        if (previous != null) { Conflict(previous.OrderId.HasValue || previous.ProductId != id || previous.Delta != input.Delta || previous.Reason != reason, "This request ID was already used for a different stock change."); return previous; }
         var p = await Owned(db.Products, id, u.CompanyId, ct); Require(p.IsActive, "This product is inactive.");
         Conflict((long)p.OnHand + input.Delta < 0 || (long)p.OnHand + input.Delta > 1_000_000, "Stock must stay between 0 and 1,000,000 units.");
         p.OnHand += input.Delta;
@@ -97,6 +97,8 @@ public partial class OperationsService
         return await Page(q.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => new { x.Id, x.Number, x.SupplierId, x.ExpectedDate, x.Notes, x.Status, x.Total,
             SupplierName = db.Suppliers.Where(s => s.Id == x.SupplierId && s.CompanyId == u.CompanyId).Select(s => s.Name).FirstOrDefault(),
             Lines = db.PurchaseLines.Where(l => l.CompanyId == u.CompanyId && l.OrderId == x.Id).OrderBy(l => l.Id).Select(l => new { l.ProductId, l.Quantity, l.UnitCost,
+                Received = db.StockMovements.Where(m => m.CompanyId == u.CompanyId && m.OrderId == l.OrderId && m.ProductId == l.ProductId)
+                    .Sum(m => (int?)m.Delta) ?? 0,
                 ProductName = db.Products.Where(p => p.CompanyId == u.CompanyId && p.Id == l.ProductId).Select(p => p.Name).FirstOrDefault() }).ToList() }), o, ct);
     }
     public Task<object> SaveOrder(Guid? id, OrderInput input, CancellationToken ct) => Write("manage", "SaveOrder", async u => {
@@ -128,18 +130,88 @@ public partial class OperationsService
             Conflict(!allowed, "This order transition is not allowed.");
             if (status == "Placed") await ActiveSupplier(order.SupplierId, u, ct);
         }
-        if (status == "Received") {
-            var lines = await db.PurchaseLines.Where(x => x.CompanyId == u.CompanyId && x.OrderId == id).ToListAsync(ct);
-            foreach (var line in lines) {
-                var p = await Owned(db.Products, line.ProductId, u.CompanyId, ct);
-                Conflict((long)p.OnHand + line.Quantity > 1_000_000, "Receiving this order would exceed the stock limit.");
-                p.OnHand += line.Quantity;
-                db.StockMovements.Add(new StockMovement { CompanyId = u.CompanyId, ProductId = p.Id, OrderId = id, UserId = u.Id,
-                    Delta = line.Quantity, BalanceAfter = p.OnHand, Reason = "Received " + order.Number, RequestId = Guid.NewGuid() });
-            }
-            if (order.Total > 0) db.Expenses.Add(new Expense { CompanyId = u.CompanyId, SupplierId = order.SupplierId, OrderId = id,
-                Description = "Purchase " + order.Number, Category = "Inventory", Amount = order.Total, Date = Today });
-        }
-        order.Status = status; return order;
+        if (status == "Received")
+            await ApplyDelivery(order, u.Id, null, ct);
+        else
+            order.Status = status;
+        return order;
     }, ct);
+
+    public Task<object> ReceiveDelivery(Guid id, DeliveryInput input, CancellationToken ct) =>
+        Write("manage", "ReceiveDelivery", async u => {
+            Require(input.RequestId != Guid.Empty && input.ProductId != Guid.Empty,
+                "Choose a product and supply a delivery request ID.");
+            Require(input.Quantity is > 0 and <= 1_000_000 && input.ExpectedReceived is >= 0 and <= 1_000_000,
+                "Enter a positive whole quantity and the previously received count.");
+            var order = await Owned(db.PurchaseOrders, id, u.CompanyId, ct);
+            // A retry after the last shipment must also succeed, even though the order is closed.
+            var prior = await db.StockMovements.AsNoTracking().SingleOrDefaultAsync(
+                m => m.CompanyId == u.CompanyId && m.RequestId == input.RequestId, ct);
+            if (prior != null) {
+                Conflict(prior.OrderId != id || prior.ProductId != input.ProductId || prior.Delta != input.Quantity,
+                    "This request ID was already used for another stock change.");
+                return order;
+            }
+
+            Conflict(order.Status is not ("Placed" or "Acknowledged" or "PartReceived"),
+                "Only open purchase orders can receive a delivery.");
+            await ApplyDelivery(order, u.Id, input, ct);
+            return order;
+        }, ct);
+
+    // The order-linked stock ledger is the receipt history. Manual adjustments have no OrderId.
+    // Both entry points run inside Write's per-company transaction and lock.
+    private async Task ApplyDelivery(PurchaseOrder order, Guid userId, DeliveryInput? input, CancellationToken ct)
+    {
+        var company = order.CompanyId;
+        var lines = await db.PurchaseLines.AsNoTracking()
+            .Where(l => l.CompanyId == company && l.OrderId == order.Id).ToListAsync(ct);
+        Conflict(lines.Count == 0, "The order has no lines.");
+        if (input != null)
+            Require(lines.Any(l => l.ProductId == input.ProductId), "Choose a product on this order.");
+
+        var received = await db.StockMovements.AsNoTracking()
+            .Where(m => m.CompanyId == company && m.OrderId == order.Id)
+            .GroupBy(m => m.ProductId)
+            .Select(g => new { ProductId = g.Key, Quantity = g.Sum(m => m.Delta) })
+            .ToDictionaryAsync(m => m.ProductId, m => m.Quantity, ct);
+
+        // A stale Receive order confirmation must never consume a new partial delivery.
+        Conflict(input == null && received.Count != 0, "Deliveries have already started. Refresh the order.");
+        var incoming = lines.Where(l => input == null || l.ProductId == input.ProductId).ToList();
+        var ids = incoming.Select(l => l.ProductId).ToArray();
+        var products = await db.Products.Where(p => p.CompanyId == company && ids.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, ct);
+
+        foreach (var line in incoming) {
+            var already = received.GetValueOrDefault(line.ProductId);
+            var quantity = input?.Quantity ?? line.Quantity;
+            Conflict(input != null && input.ExpectedReceived != already,
+                "The received quantity changed. Refresh the order before recording another delivery.");
+            Conflict(quantity > line.Quantity - already, "This delivery exceeds the remaining quantity.");
+            if (!products.TryGetValue(line.ProductId, out var product))
+                throw new NotFoundException("Product", line.ProductId);
+            Conflict((long)product.OnHand + quantity > 1_000_000, "Receiving this order would exceed the stock limit.");
+        }
+
+        foreach (var line in incoming) {
+            var product = products[line.ProductId];
+            var quantity = input?.Quantity ?? line.Quantity;
+            product.OnHand += quantity;
+            received[product.Id] = received.GetValueOrDefault(product.Id) + quantity;
+            db.StockMovements.Add(new StockMovement {
+                CompanyId = company, ProductId = product.Id, OrderId = order.Id, UserId = userId,
+                Delta = quantity, BalanceAfter = product.OnHand, Reason = "Received " + order.Number,
+                RequestId = input?.RequestId ?? Guid.NewGuid()
+            });
+        }
+
+        var complete = lines.All(l => received.GetValueOrDefault(l.ProductId) == l.Quantity);
+        order.Status = complete ? "Received" : "PartReceived";
+        if (complete && order.Total > 0)
+            db.Expenses.Add(new Expense {
+                CompanyId = company, SupplierId = order.SupplierId, OrderId = order.Id,
+                Description = "Purchase " + order.Number, Category = "Inventory", Amount = order.Total, Date = Today
+            });
+    }
 }

@@ -35,6 +35,9 @@ public class OperationsController(OperationsService service) : ControllerBase
     [HttpGet("orders")] public async Task<IActionResult> Orders([FromQuery] ListOptions o, CancellationToken ct) => Ok(await service.Orders(o, ct));
     [HttpPost("orders")] public async Task<IActionResult> CreateOrder(OrderInput b, CancellationToken ct) => StatusCode(201, await service.SaveOrder(null, b, ct));
     [HttpPut("orders/{id:guid}")] public async Task<IActionResult> EditOrder(Guid id, OrderInput b, CancellationToken ct) => Ok(await service.SaveOrder(id, b, ct));
+    [HttpPost("orders/{id:guid}/receipts")]
+    public async Task<IActionResult> ReceiveDelivery(Guid id, DeliveryInput b, CancellationToken ct) =>
+        Ok(await service.ReceiveDelivery(id, b, ct));
     [HttpPut("orders/{id:guid}/status")] public async Task<IActionResult> OrderStatus(Guid id, StateInput b, CancellationToken ct) => Ok(await service.OrderState(id, b.Status, ct));
     [HttpGet("invoices")] public async Task<IActionResult> Invoices([FromQuery] ListOptions o, CancellationToken ct) => Ok(await service.Invoices(o, ct));
     [HttpPost("invoices")] public async Task<IActionResult> CreateInvoice(InvoiceInput b, CancellationToken ct) => StatusCode(201, await service.SaveInvoice(null, b, ct));

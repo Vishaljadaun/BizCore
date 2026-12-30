@@ -18,6 +18,7 @@ public record SupplierInput(string Name, string Email, string Phone, string Addr
 public record ContractInput(Guid SupplierId, string Title, string Terms, DateOnly StartDate, DateOnly EndDate, decimal Value);
 public record ProductInput(string Sku, string Name, string Unit, int ReorderLevel, decimal UnitCost, bool IsActive = true);
 public record StockInput(int Delta, string Reason, Guid RequestId);
+public record DeliveryInput(Guid ProductId, int Quantity, int ExpectedReceived, Guid RequestId);
 public record OrderLineInput(Guid ProductId, int Quantity, decimal UnitCost);
 public record OrderInput(Guid SupplierId, DateOnly? ExpectedDate, string Notes, List<OrderLineInput> Lines);
 public record InvoiceLineInput(string Description, decimal Quantity, decimal UnitPrice);

@@ -32,7 +32,7 @@ The API checks active account/company and current database role on every operati
 - Time uses whole minutes and UTC dates no later than today. Each person's daily total cannot exceed 1,440 minutes. Manager entries are still recorded as that manager's time.
 - Supplier contracts begin as drafts; activation shares them with the linked vendor. Active contracts past their end date display as Expired. Ending a contract retains its history.
 - Products use whole stock units, between 0 and 1,000,000. SKU is unique within a company. Stock changes require a reason; negative balances are rejected. Archived products remain in history.
-- Orders progress Draft → Placed → optional Acknowledged → Received. Draft, placed, or acknowledged orders may be cancelled. Only drafts can be edited. A receipt processes the full order; partial deliveries and returns are not implemented. Zero-cost orders add stock without an expense.
+- Orders progress from Draft to Placed, optionally Acknowledged, then PartReceived or Received. Only drafts can be edited. Cancellation is allowed only before the first delivery. Returns are outside this workflow. Zero-cost orders add stock without an expense.
 - Invoices progress Draft → Issued → PartPaid → Paid. Drafts are editable; unpaid drafts/issued invoices may be voided. Recorded payments cannot exceed the balance or predate the issue date. Payments are ledger records, not a payment gateway. Refunds and credit notes are not implemented.
 - Manual expenses can be edited while Recorded. Received-order expenses keep their purchase values. Recorded expenses may become Paid or Voided. Voiding an expense does not reverse inventory stock.
 - All financial values are INR with up to two decimal places. Invoice line totals round to two decimals before tax is added; the final total rounds away from zero at midpoints. Quantities on invoices may have two decimals. Amounts are limited to ₹1 billion.
@@ -79,3 +79,22 @@ Common list parameters are `search`, `page`, and `pageSize`; lifecycle lists als
 Unit tests cover the PostgreSQL model snapshot, role/tenant boundaries, receipt effects, payment idempotency/overpayment, negative-stock rejection, daily time limits, and project completion rules. Playwright exercises the actual forms and PostgreSQL-backed APIs with separate administrator, employee, vendor, and outsider accounts, plus concurrent receipts and payments. CI starts the API twice against the same schema and retains desktop/mobile screenshots.
 
 This portfolio implementation does not include payroll, accounting journals, statutory tax invoices, payment processing, email delivery, document signing, multiple currencies/warehouses, or purchase returns. These are extensions, not hidden working features. The existing HR and administration limitations remain documented in [COMPLETION.md](COMPLETION.md).
+
+## Split deliveries
+
+Use **Receive order** for an untouched shipment that arrived in full. For split shipments, use **Record delivery** for each product. The card displays the actual quantities and the value still to arrive. Stock increases on each delivery. A nonzero order creates a single unpaid expense for the full amount when all lines are complete. The expense date is the UTC completion date. There is no accrual for an incomplete order.
+
+`POST /api/operations/orders/{id}/receipts` accepts one product per request. Send the line's last observed `received` count as `expectedReceived` and keep the same UUID across retries.
+
+```json
+{
+  "productId": "11111111-1111-4111-8111-111111111111",
+  "quantity": 4,
+  "expectedReceived": 0,
+  "requestId": "22222222-2222-4222-8222-222222222222"
+}
+```
+
+A retry with the same order, product, quantity and request ID returns the current order without moving stock again. Reusing a key for another operation, entering more than remains or acting on a stale line returns HTTP 409. Refresh the order after a conflicting update. Once a delivery has started, use the line workflow for outstanding items.
+
+The server derives received counts from order-linked stock movements under the existing company lock. Manual adjustments do not affect these counts. No new database schema is required. Deploy the API and UI together. The older application cannot finish a partially received order.

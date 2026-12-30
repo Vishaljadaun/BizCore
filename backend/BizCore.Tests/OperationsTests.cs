@@ -82,4 +82,57 @@ public class OperationsTests
         await s.TaskState(task.Id, "Done", default); await s.ProjectState(project.Id, "Completed", default);
         Assert.Equal("Completed", project.Status);
     }
+
+    [Fact]
+    public async Task Deliveries_are_replay_safe_and_only_the_last_line_posts_the_expense()
+    {
+        await using var f = new EmployeeFixture(); await Admin(f); var service = Service(f);
+        var supplier = (Supplier)await service.SaveSupplier(null, new("Supply", "", "", "", null), default);
+        var a = (Product)await service.SaveProduct(null, new("A", "Cable", "m", 0, 100), default);
+        var b = (Product)await service.SaveProduct(null, new("B", "Plug", "units", 0, 25), default);
+        var po = (PurchaseOrder)await service.SaveOrder(null, new(supplier.Id, null, "", [new(a.Id, 10, 100), new(b.Id, 2, 25)]), default);
+        var first = new DeliveryInput(a.Id, 4, 0, Guid.NewGuid());
+        Task<object> Receive(DeliveryInput input) => service.ReceiveDelivery(po.Id, input, default);
+
+        await Assert.ThrowsAsync<ConflictException>(() => Receive(first));
+        await service.OrderState(po.Id, "Placed", default);
+        await Receive(first); await Receive(first);
+        Assert.Equal("PartReceived", po.Status);
+        Assert.Equal(4, a.OnHand);
+        await Assert.ThrowsAsync<ConflictException>(() => Receive(first with { Quantity = 3 }));
+        await Assert.ThrowsAsync<ConflictException>(() => Receive(first with { RequestId = Guid.NewGuid() }));
+        await Assert.ThrowsAsync<ConflictException>(() => Receive(new(a.Id, 7, 4, Guid.NewGuid())));
+        await Assert.ThrowsAsync<ConflictException>(() => service.OrderState(po.Id, "Cancelled", default));
+        await Assert.ThrowsAsync<ConflictException>(() => service.OrderState(po.Id, "Received", default));
+        await Receive(new(a.Id, 6, 4, Guid.NewGuid()));
+        Assert.Empty(await f.Db.Expenses.ToListAsync());
+        Assert.Equal("PartReceived", po.Status);
+
+        var last = new DeliveryInput(b.Id, 2, 0, Guid.NewGuid());
+        await Receive(last); await Receive(last); await Receive(first);
+        Assert.Equal("Received", po.Status);
+        Assert.Equal(10, a.OnHand); Assert.Equal(2, b.OnHand);
+        Assert.Equal(3, await f.Db.StockMovements.CountAsync());
+        Assert.Equal(1050m, (await f.Db.Expenses.SingleAsync()).Amount);
+    }
+
+    [Fact]
+    public async Task Partial_receipt_validates_product_role_and_free_orders()
+    {
+        await using var f = new EmployeeFixture(); await Admin(f); var service = Service(f);
+        var supplier = (Supplier)await service.SaveSupplier(null, new("Supply", "", "", "", null), default);
+        var product = (Product)await service.SaveProduct(null, new("FREE", "Sample", "units", 0, 0), default);
+        var po = (PurchaseOrder)await service.SaveOrder(null, new(supplier.Id, null, "", [new(product.Id, 1, 0)]), default);
+        await service.OrderState(po.Id, "Placed", default);
+        var input = new DeliveryInput(product.Id, 1, 0, Guid.NewGuid());
+        await Assert.ThrowsAsync<ValidationException>(() => service.ReceiveDelivery(po.Id, input with { ProductId = Guid.NewGuid() }, default));
+        await Assert.ThrowsAsync<ValidationException>(() => service.ReceiveDelivery(po.Id, input with { Quantity = 0 }, default));
+        f.User.Role = UserRole.Vendor;
+        await f.Db.SaveChangesAsync();
+        await Assert.ThrowsAsync<ForbiddenAccessException>(() => service.ReceiveDelivery(po.Id, input, default));
+        await Admin(f);
+        await service.ReceiveDelivery(po.Id, input, default);
+        Assert.Equal("Received", po.Status);
+        Assert.Empty(await f.Db.Expenses.ToListAsync());
+    }
 }
