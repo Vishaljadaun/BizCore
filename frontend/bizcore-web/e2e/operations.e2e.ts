@@ -223,7 +223,7 @@ test('connected operations persist, enforce ownership and serialize money and st
     await page.reload();
     await expect(card).toContainText('10 / 10 received');
     await expect(card.getByRole('button', { name: 'Record delivery' })).toHaveCount(0);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.evaluate('document.documentElement.scrollWidth <= innerWidth')).toBe(true);
   });
   await employeeContext.close(); await vendorContext.close();
 });
